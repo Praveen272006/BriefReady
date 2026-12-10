@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import {
   AlertCircle, ArrowRight, Check, CheckCircle2, ClipboardCheck, Copy,
   Download, FileCheck2, FileText, HelpCircle, Lightbulb, Loader2,
-  MessageCircleQuestion, RefreshCw, ShieldCheck, Sparkles, Target,
+  MessageCircleQuestion, RefreshCw, ShieldCheck, Sparkles,
   TriangleAlert, WandSparkles, Moon, Sun
 } from "lucide-react";
 import "./App.css";
