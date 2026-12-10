@@ -41,7 +41,6 @@ FEATURE_PATTERNS = [
     ("Website", r"\bwebsite\b|\bweb application\b|\bweb app\b"),
     ("Dashboard", r"\bdashboard\b"),
     ("API", r"\bapi\b"),
-    ("Delivery", r"\bdelivery\b|\bshipping\b"),
 ]
 
 DATE_TEXT = (
@@ -56,9 +55,19 @@ DATE_TEXT = (
 )
 
 DEADLINE_CONTEXT_PATTERNS = [
+    # Active and passive deadline wording: "launch by", "will be launched by",
+    # "first version should be launched by", "go live on", etc.
     re.compile(
-        rf"\b(?:deliver|complete|finish|launch|submit)"
-        rf"(?:\s+(?:the\s+)?(?:first\s+version|version\s+\d+|project))?"
+        rf"\b(?:(?:the\s+)?(?:first\s+version|version\s+\d+|project)\s+)?"
+        rf"(?:(?:will|should|must|is|is expected to)\s+be\s+)?"
+        rf"(?:delivered|completed|finished|launched|released|deployed|submitted|go live)"
+        rf"(?:\s+(?:the\s+)?(?:website|web\s+app|application|system|platform|product))?"
+        rf"\s+(?:by|before|on)\s+(?P<date>{DATE_TEXT})",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        rf"\b(?:deliver|complete|finish|launch|submit|release|deploy)"
+        rf"(?:\s+(?:the\s+)?(?:first\s+version|version\s+\d+|project|website|web\s+app|application|system|platform|product))?"
         rf"\s+(?:by|before|on)\s+(?P<date>{DATE_TEXT})",
         re.IGNORECASE,
     ),
@@ -70,13 +79,17 @@ DEADLINE_CONTEXT_PATTERNS = [
 
 # Keep the public name used by the rest of this module.
 DEADLINE_PATTERN = re.compile(
-    rf"\b(?:deliver|complete|finish|launch|submit)"
-    rf"(?:\s+(?:the\s+)?(?:first\s+version|version\s+\d+|project))?"
+    rf"\b(?:(?:the\s+)?(?:first\s+version|version\s+\d+|project)\s+)?"
+    rf"(?:(?:will|should|must|is|is expected to)\s+be\s+)?"
+    rf"(?:delivered|completed|finished|launched|released|deployed|submitted)"
+    rf"(?:\s+(?:the\s+)?(?:website|web\s+app|application|system|platform|product))?"
     rf"\s+(?:by|before|on)\s+{DATE_TEXT}",
     re.IGNORECASE,
 )
 
-BUDGET_PATTERN = r"(?:₹|rs\.?|inr|\$)\s?[\d,]+(?:\.\d{1,2})?"
+# A currency marker must be a complete token and must be followed by a number.
+# This prevents "responsive," from being misread as "rs,".
+BUDGET_PATTERN = r"(?<![A-Za-z])(?:₹|rs\.?(?=\s)|inr(?=\s)|\$)\s*[\d,]+(?:\.\d{1,2})?(?!\w)"
 
 # --------------------------------------------------
 # 3. HELPERS
@@ -115,14 +128,18 @@ PROJECT_PATTERN = re.compile(
     rf"\b(?:{PROJECT_VERBS})\s+(?:an?\s+)?"
     r"(.+?)"
     r"(?=\s+(?:with|including|featuring|that supports|"
-    r"that includes|for)\b|[.!?]|$)",
+    r"that includes|that lets|that allows|that enables|where|which|"
+    r"for)\b|[.!?]|$)",
     re.IGNORECASE
 )
 
 REQUIREMENT_CUE = re.compile(
-    r"\b(?:with|including|featuring|that supports|"
-    r"that includes|must support|should support|"
-    r"providing|equipped with)\b",
+    r"\b(?:with|including|featuring|include|includes|included|"
+    r"that supports|that includes|must support|should support|"
+    r"providing|equipped with|should have|must have|has|have|"
+    r"should be able to|must be able to|can|lets|allows|enables|"
+    r"that lets|that allows|that enables|where|should manage|must manage|"
+    r"should provide|must provide|should allow|must allow)\b",
     re.IGNORECASE
 )
 
@@ -178,8 +195,10 @@ def extract_coordinated_requirements(original):
 
         remaining = original[cue.end():]
 
-        # Stop at the next sentence.
+        # For ability clauses, keep the capability phrase after "be able to".
+        # Stop at the next sentence, while preserving comma/conjunction lists.
         remaining = re.split(r"[.!?]", remaining, maxsplit=1)[0]
+        remaining = re.sub(r"^\s+(?:both|the|a|an)\s+", "", remaining, flags=re.IGNORECASE)
 
         # Stop before another requirement clause.
         remaining = re.split(
@@ -191,16 +210,15 @@ def extract_coordinated_requirements(original):
         )[0]
 
         # Split coordinated requirements.
-        phrases = re.split(
-            r",|\s+\band\b\s+|\s+\bor\b\s+",
-            remaining,
-            flags=re.IGNORECASE
-        )
+        # Split explicit list separators, but keep conjunctions inside noun
+        # phrases ("assignments and examinations", "doctors and nurses").
+        phrases = re.split(r",|;|\n|\s+[•–—]\s+", remaining)
 
         for phrase in phrases:
             phrase = phrase.strip(" ,;:-.")
+            phrase = re.sub(r"^(?:and|or)\s+", "", phrase, flags=re.IGNORECASE)
 
-            if len(phrase.split()) < 2:
+            if len(phrase) < 3 or phrase.casefold() in {"and", "or", "the", "a", "an"}:
                 continue
 
             # Avoid treating an entire long sentence as one feature.
@@ -232,6 +250,19 @@ def extract_requirements(original):
 
     # Extract complete phrases from coordinated lists.
     generic_requirements = extract_coordinated_requirements(original)
+
+    # Platform statements are normalised once in the dedicated platform
+    # section below; do not duplicate them as generic capabilities.
+    platform_only = re.compile(
+        r"^(?:(?:the )?(?:web|android|ios|windows|macos)"
+        r"(?:\s*(?:and|or|&)\s*(?:the )?(?:web|android|ios|windows|macos))*)"
+        r"(?:\s+devices?)?$",
+        re.IGNORECASE,
+    )
+    generic_requirements = [
+        item for item in generic_requirements
+        if not platform_only.fullmatch(item.get("evidence", "").strip())
+    ]
 
     confirmed.extend(generic_requirements)
 
@@ -396,6 +427,7 @@ def analyze_request(request: str) -> dict[str, Any]:
 
     platform_match = re.search(
         r"\b(?:support|supports|supported|available on|run on|work on)\s+"
+        r"(?:both\s+)?"
         r"(?P<platforms>(?:(?:the )?web|Android|iOS|Windows|macOS)"
         r"(?:\s*(?:,|and|&)\s*(?:(?:the )?web|Android|iOS|Windows|macOS))*)"
         r"(?:\s+devices?)?\b",
@@ -410,8 +442,10 @@ def analyze_request(request: str) -> dict[str, Any]:
         platform_text = re.sub(r"\bthe\s+", "", platform_text, flags=re.IGNORECASE)
         platform_text = re.sub(r"\s+", " ", platform_text)
         platform_text = re.sub(r"\band\b|&", ",", platform_text, flags=re.IGNORECASE)
+        platform_names = {"web": "Web", "android": "Android", "ios": "iOS", "windows": "Windows", "macos": "macOS"}
         platform_text = ", ".join(
-            part.strip().title() for part in platform_text.split(",") if part.strip()
+            platform_names.get(part.strip().casefold(), part.strip())
+            for part in platform_text.split(",") if part.strip()
         )
         confirmed.append({
             "text": f"Supported platforms: {platform_text}",
@@ -545,7 +579,9 @@ def analyze_request(request: str) -> dict[str, Any]:
         "Access and permissions",
         not re.search(
             r"\b(?:role-based access|user roles|permissions|access control|"
-            r"admin(?:istrator)?s? only|doctor access|teacher access)\b",
+            r"admin(?:istrator)?s? only|doctor access|teacher access|"
+            r"students? and teachers?|doctors? and nurses?|customers? and admins?|"
+            r"dispatchers? and drivers?|admins? and managers?)\b",
             lower
         ),
         "What permissions should each user role have?",
@@ -569,7 +605,10 @@ def analyze_request(request: str) -> dict[str, Any]:
             r"\b(?:target audience|for customers|for students|"
             r"for employees|for patients|for businesses|"
             r"for children|for restaurants|for shopping malls|"
-            r"for schools|for hospitals|for drivers|for commuters|for colleges|for universities)\b",
+            r"for schools|for hospitals|for drivers|for commuters|for colleges|for universities|"
+            r"customers? can|students? can|patients? can|members? can|"
+            r"teachers? can|doctors? can|for\s+(?:a\s+)?\d+[- ]bed\s+hospitals?|"
+            r"for\s+(?:a\s+)?hospitals?)\b",
             lower
         ),
         "Who will use the product?",
