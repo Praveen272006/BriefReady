@@ -26,6 +26,8 @@ type Conflict = {
 };
 type Result = {
   original_request: string;
+  project_type?: string;
+  project_summary?: string;
   confirmed: Finding[];
   unclear: Finding[];
   missing: MissingItem[];
@@ -93,9 +95,79 @@ export default function App() {
         throw new Error(body?.detail || "Analysis failed. Please check that the API is running.");
       }
 
-      const data: Result = await response.json();
+      const raw: any = await response.json();
+
+      // Adapt the Gemini API response to the UI's existing data model.
+      // The backend returns requirement/question strings and objects,
+      // while this UI renders normalized Finding/Deliverable/Question items.
+      const toFinding = (item: any): Finding => {
+        if (typeof item === "string") return { text: item };
+        return {
+          text: item?.requirement ?? item?.text ?? item?.question ?? "",
+          evidence: item?.evidence ?? "",
+          category: item?.category ?? "",
+          evidence_verified: item?.evidence_verified
+        };
+      };
+
+      const data: Result = {
+        original_request: raw.original_request ?? request.trim(),
+        project_type: raw.project_type ?? "",
+        project_summary: raw.project_summary ?? "",
+        confirmed: (Array.isArray(raw.confirmed) ? raw.confirmed : [])
+          .map(toFinding)
+          .filter((item: Finding) => item.text.trim().length > 0),
+        unclear: (Array.isArray(raw.unclear) ? raw.unclear : [])
+          .map(toFinding)
+          .filter((item: Finding) => item.text.trim().length > 0),
+        missing: (Array.isArray(raw.missing) ? raw.missing : [])
+          .map((item: any) => ({
+            ...toFinding(item),
+            field: typeof item === "object" && item !== null ? item.field ?? "" : ""
+          }))
+          .filter((item: MissingItem) => item.text.trim().length > 0),
+        deliverables: (Array.isArray(raw.deliverables) ? raw.deliverables : [])
+          .map((item: any) => ({
+            text: typeof item === "string" ? item : item?.text ?? item?.name ?? "",
+            status: typeof item === "object" && item !== null
+              ? item.status ?? "To be reviewed"
+              : "To be reviewed"
+          }))
+          .filter((item: Deliverable) => item.text.trim().length > 0),
+        questions: (Array.isArray(raw.questions) ? raw.questions : [])
+          .map((item: any) => ({
+            text: typeof item === "string" ? item : item?.question ?? item?.text ?? "",
+            priority: typeof item === "object" && item !== null
+              ? item.priority ?? "Medium"
+              : "Medium",
+            reason: typeof item === "object" && item !== null ? item.reason ?? "" : ""
+          }))
+          .filter((item: Question) => item.text.trim().length > 0),
+        conflicts: (Array.isArray(raw.conflicts) ? raw.conflicts : [])
+          .map((item: any) => typeof item === "string"
+            ? {
+                field: "Requirement",
+                type: "Potential conflict",
+                severity: "Review",
+                evidence: [],
+                text: item,
+                question: "Please clarify this potential conflict."
+              }
+            : {
+                field: item?.field ?? "Requirement",
+                type: item?.type ?? "Potential conflict",
+                severity: item?.severity ?? "Review",
+                evidence: Array.isArray(item?.evidence) ? item.evidence : [],
+                text: item?.text ?? item?.description ?? "",
+                question: item?.question ?? "Please clarify this potential conflict."
+              })
+          .filter((item: Conflict) => item.text.trim().length > 0),
+        brief: raw.brief ?? "",
+        disclaimer: raw.disclaimer ?? "AI-generated analysis. Review and confirm the findings."
+      };
+
       setResult(data);
-      setBrief(data.brief || "");
+      setBrief(data.brief);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to connect to BriefReady. Check your backend.");
     } finally {

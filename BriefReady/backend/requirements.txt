@@ -1,4 +1,7 @@
+
 fastapi
 uvicorn[standard]
 pydantic
 pytest
+google-genai
+python-dotenv
