@@ -1,0 +1,8 @@
+
+fastapi
+uvicorn[standard]
+pydantic
+pytest
+google-genai
+python-dotenv
+psycopg[binary]>=3.2,<4
